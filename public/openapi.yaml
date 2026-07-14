@@ -1,0 +1,370 @@
+openapi: 3.1.0
+info:
+  title: OrderForge API
+  version: 0.1.0
+  description: Production-style Laravel order and payment orchestration API.
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local Docker environment
+security:
+  - bearerAuth: []
+tags:
+  - name: Authentication
+  - name: Products
+  - name: Orders
+  - name: Payments
+  - name: Webhooks
+paths:
+  /auth/register:
+    post:
+      tags: [Authentication]
+      security: []
+      summary: Register a customer and issue an API token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password, password_confirmation]
+              properties:
+                name: {type: string, maxLength: 120}
+                email: {type: string, format: email}
+                password: {type: string, minLength: 12}
+                password_confirmation: {type: string}
+                device_name: {type: string}
+      responses:
+        '201':
+          description: Registered
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TokenResponse'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+  /auth/token:
+    post:
+      tags: [Authentication]
+      security: []
+      summary: Exchange credentials for an API token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, device_name]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string}
+                device_name: {type: string}
+      responses:
+        '200':
+          description: Token issued
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TokenResponse'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+    delete:
+      tags: [Authentication]
+      summary: Revoke the current API token
+      responses:
+        '204': {description: Token revoked}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+  /products:
+    get:
+      tags: [Products]
+      security: []
+      summary: List active products
+      responses:
+        '200':
+          description: Paginated products
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Product'}
+  /products/{product}:
+    get:
+      tags: [Products]
+      security: []
+      summary: Read an active product
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: Product
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: '#/components/schemas/Product'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /orders:
+    get:
+      tags: [Orders]
+      summary: List the authenticated customer's orders
+      responses:
+        '200':
+          description: Orders
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Order'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+    post:
+      tags: [Orders]
+      summary: Create an order and reserve inventory
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [product_id, quantity]
+                    properties:
+                      product_id: {type: integer, minimum: 1}
+                      quantity: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '201':
+          description: Order created
+          headers:
+            Idempotency-Replayed:
+              schema: {type: string, enum: ['false']}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: '#/components/schemas/Order'}
+        '200':
+          description: Original order replayed
+          headers:
+            Idempotency-Replayed:
+              schema: {type: string, enum: ['true']}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+  /orders/{order}:
+    get:
+      tags: [Orders]
+      summary: Read an owned order
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: '#/components/schemas/Order'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /orders/{order}/cancel:
+    post:
+      tags: [Orders]
+      summary: Cancel an owned pending order and release inventory
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Cancelled order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: '#/components/schemas/Order'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /orders/{order}/payments:
+    post:
+      tags: [Payments]
+      summary: Create or return the order payment
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Payment
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: '#/components/schemas/Payment'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /webhooks/payments:
+    post:
+      tags: [Webhooks]
+      security: []
+      summary: Receive a signed payment-provider event
+      parameters:
+        - name: X-OrderForge-Signature
+          in: header
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id: {type: string}
+                type: {type: string, enum: [payment.succeeded, payment.failed]}
+                data:
+                  type: object
+                  required: [payment_reference]
+                  properties:
+                    payment_reference: {type: string}
+                    failure_code: {type: [string, 'null']}
+                    failure_message: {type: [string, 'null']}
+      responses:
+        '200':
+          description: Accepted, including duplicates
+        '401':
+          description: Invalid signature
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    ProductId:
+      name: product
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1}
+    OrderId:
+      name: order
+      in: path
+      required: true
+      schema: {type: string, minLength: 26, maxLength: 26}
+  schemas:
+    TokenResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            user:
+              type: object
+              properties:
+                id: {type: integer}
+                name: {type: string}
+                email: {type: string, format: email}
+            token: {type: string}
+    Product:
+      type: object
+      required: [id, sku, name, price, available_quantity]
+      properties:
+        id: {type: integer}
+        sku: {type: string}
+        name: {type: string}
+        description: {type: [string, 'null']}
+        price: {$ref: '#/components/schemas/Money'}
+        available_quantity: {type: integer, minimum: 0}
+    Money:
+      type: object
+      required: [amount_minor, currency]
+      properties:
+        amount_minor: {type: integer, minimum: 0}
+        currency: {type: string, minLength: 3, maxLength: 3}
+    Order:
+      type: object
+      required: [id, status, subtotal, total]
+      properties:
+        id: {type: string}
+        status:
+          type: string
+          enum: [draft, pending_payment, confirmed, payment_failed, cancelled, expired]
+        subtotal: {$ref: '#/components/schemas/Money'}
+        total: {$ref: '#/components/schemas/Money'}
+        items:
+          type: array
+          items:
+            type: object
+        payment:
+          oneOf:
+            - {$ref: '#/components/schemas/Payment'}
+            - {type: 'null'}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    Payment:
+      type: object
+      required: [id, provider, status, amount]
+      properties:
+        id: {type: string}
+        provider: {type: string}
+        provider_reference: {type: [string, 'null']}
+        status: {type: string, enum: [created, processing, succeeded, failed]}
+        amount: {$ref: '#/components/schemas/Money'}
+        failure:
+          oneOf:
+            - type: object
+              properties:
+                code: {type: string}
+                message: {type: [string, 'null']}
+            - {type: 'null'}
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details, request_id]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            details: {type: object, additionalProperties: true}
+            request_id: {type: [string, 'null']}
+  responses:
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    Conflict:
+      description: Business or concurrency conflict
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    Unauthenticated:
+      description: Authentication required
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    Forbidden:
+      description: Access denied
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
